@@ -302,9 +302,15 @@ class bastionvault::config {
         default => $bastionvault::tls_self_signed_cn,
       }
 
+      # DNS names are case-insensitive, but the `bvault` wrapper verifies the
+      # certificate against the lowercased host FQDN, so write the fact-derived
+      # names in lowercase too (hosts named in uppercase report them that way).
+      # The names come from facts at the time the certificate is generated; a
+      # node whose FQDN did not resolve then (fqdn fact = `localhost`) gets a
+      # certificate without it, which the wrapper detects at run time.
       $_default_san = [
-        "DNS:${facts['networking']['fqdn']}",
-        "DNS:${facts['networking']['hostname']}",
+        "DNS:${downcase($facts['networking']['fqdn'])}",
+        "DNS:${downcase($facts['networking']['hostname'])}",
         'DNS:localhost',
         'IP:127.0.0.1',
       ] + ($facts['networking']['ip'] ? {

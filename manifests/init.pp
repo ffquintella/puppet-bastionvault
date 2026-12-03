@@ -42,12 +42,17 @@
 #   or Puppet facts. VAULT_TOKEN/BVAULT_TOKEN are always forwarded this way.
 #   Default: none.
 # @param cli_tls_server_name Name the `bvault` wrapper passes as
-#   `--tls-server-name` (the name the server certificate is verified against;
-#   the wrapper connects to https://127.0.0.1). Default (undef): the host FQDN,
-#   which therefore MUST be a SAN on the serving certificate. A node whose cert
-#   lacks the FQDN must set this to a SAN the cert does have (e.g. `localhost`)
-#   or reissue the cert with the FQDN. Operators can override per call with
-#   `VAULT_TLS_SERVER_NAME=<name> bvault ...` or `--tls-server-name`.
+#   `--tls-server-name`, and the rustion-master-bootstrap wrapper as
+#   `VAULT_TLS_SERVER_NAME` (the name the server certificate is verified against;
+#   the wrapper connects to https://127.0.0.1). Default (undef): the wrapper
+#   picks the name at run time — the lowercased host FQDN (`hostname -f`) when
+#   the serving certificate has it as a DNS SAN, otherwise `localhost` when the
+#   certificate has that. When the certificate has neither (or the caller
+#   cannot read it) the FQDN is used and verification fails with a name
+#   mismatch; set this parameter to a SAN the certificate does have. A value
+#   set here is used as is and is not checked against the certificate.
+#   Operators can override per call with `VAULT_TLS_SERVER_NAME=<name> bvault
+#   ...` or `--tls-server-name`.
 # @param hsm_out_dir Host directory bind-mounted into the container at
 #   /hsm-out (owner `user`, mode 0750). `bvault operator hsm provision --out
 #   /hsm-out/hsm-a.json` writes the attestation bundle (JSON, no secrets)
@@ -66,9 +71,16 @@
 #   module runs. NOT for production — use a real CA-issued cert in prod.
 # @param tls_self_signed_cn CN for the self-signed cert. Defaults to the FQDN.
 # @param tls_self_signed_san Array of SAN entries (`DNS:` or `IP:` prefixed)
-#   for the self-signed cert. Defaults to DNS:<fqdn>, DNS:<hostname>,
-#   DNS:localhost, IP:127.0.0.1, plus the primary IPv4 if known. Certs already
-#   generated are not reissued (the exec is `creates`-guarded).
+#   for the self-signed cert, used verbatim. Defaults to DNS:<fqdn>,
+#   DNS:<hostname> (both lowercased, from the `networking` facts of the run
+#   that generates the cert), DNS:localhost, IP:127.0.0.1, plus the primary
+#   IPv4 if known. A cert that already exists is never reissued (the exec is
+#   `creates`-guarded), so it keeps the names it was generated with: a cert
+#   from a module release before 0.25.0 has no `localhost` / `127.0.0.1`, and
+#   one generated while the FQDN did not resolve has no FQDN. To reissue,
+#   remove server.crt and server.key and run Puppet — every client that pins
+#   the old cert (`bastionvault::client::ca_cert_*`, copies of server.crt)
+#   must then receive the new one.
 # @param tls_self_signed_days Validity period in days for the self-signed cert.
 # @param user            Non-root system user the container runs under.
 # @param group           Group for $user.

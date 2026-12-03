@@ -26,6 +26,7 @@ class bastionvault::cli {
         'passthrough_env' => $passthrough_env,
         'tls_server_name' => $bastionvault::cli_tls_server_name ? { undef => '', default => $bastionvault::cli_tls_server_name },
         'hsm_out_dir'     => $bastionvault::hsm_out_dir,
+        'tls_cert_path'   => "${bastionvault::tls_dir}/server.crt",
     }),
   }
 

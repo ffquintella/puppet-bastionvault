@@ -22,6 +22,7 @@ render() {
       -e "s|<%= \$passthrough_env %>|$PASSTHROUGH|g" \
       -e "s|<%= \$tls_server_name %>|$TLS_NAME|g" \
       -e 's|<%= \$hsm_out_dir %>|/var/lib/bastionvault/hsm-out|g' \
+      -e "s|<%= \$tls_cert_path %>|$work/server.crt|g" \
       -e "s|/usr/bin/sudo|$work/sudo|g" "$tpl" > "$work/bvault"
   chmod +x "$work/bvault"
 }
@@ -201,6 +202,66 @@ c10d() { [ "$rc" -eq 3 ] && ! grep -q "$hint_re" "$work/err"; }
 t 'hint: absent when the operator passed the flag (nothing injected)' c10d
 out=$(STUB_RC=3 PATH="$work:$PATH" "$work/bvault" --version 2>"$work/err"); rc=$?
 t 'hint: absent when nothing was injected (--version)' c10d
+
+# 11. default verify name is checked against the serving certificate: the FQDN
+# when the cert carries it, else `localhost` when the cert carries that, else
+# the FQDN (so the failure hint names it). Higher-precedence names are never
+# second-guessed, and verification is never relaxed.
+mkcert() { # mkcert <subjectAltName value>
+  cat > "$work/cert.cnf" <<EOF
+[req]
+distinguished_name=dn
+x509_extensions=v3
+prompt=no
+[dn]
+CN=localhost
+[v3]
+subjectAltName=$1
+EOF
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout "$work/server.key" \
+    -out "$work/server.crt" -config "$work/cert.cnf" >/dev/null 2>&1
+}
+if command -v openssl >/dev/null 2>&1; then
+  TLS_NAME=''
+  mkcert 'DNS:node.fqdn.test,DNS:node,DNS:localhost,IP:127.0.0.1'
+  runh "$work/bvault" operator hsm status
+  t 'cert check: FQDN is a SAN -> FQDN' c9a
+
+  # the certificate found on the affected node: short uppercase name, no FQDN
+  mkcert 'DNS:localhost,DNS:SEGBO1FPR0004,IP:10.20.124.62'
+  runh "$work/bvault" operator hsm status
+  c11b() { [ "$(sni_lines)" = '--tls-server-name=localhost' ] \
+    && has '^--ca-cert=/etc/bvault/tls/server.crt$' && ! has 'skip-verify'; }
+  t 'cert check: no FQDN SAN but localhost -> localhost, --ca-cert kept' c11b
+
+  mkcert 'DNS:other.test,IP:10.0.0.5'
+  runh "$work/bvault" operator hsm status
+  t 'cert check: neither FQDN nor localhost -> FQDN (hint will name it)' c9a
+
+  mkcert 'DNS:localhost,DNS:SEGBO1FPR0004'
+  TLS_NAME='puppet.test'
+  runh "$work/bvault" operator hsm status
+  t 'cert check: Puppet value is not second-guessed' c9b
+  render
+  out=$(VAULT_TLS_SERVER_NAME=env.test PATH="$work:$PATH" "$work/bvault" operator hsm status 2>&1)
+  t 'cert check: VAULT_TLS_SERVER_NAME is not second-guessed' c9c
+  TLS_NAME=''
+
+  # uppercase host name: the injected name is lowercase and matches a
+  # SAN of either case
+  cat > "$work/hostname" <<'STUB'
+#!/bin/sh
+echo NODE.FQDN.TEST
+STUB
+  mkcert 'DNS:Node.Fqdn.Test,DNS:localhost'
+  runh "$work/bvault" operator hsm status
+  t 'cert check: uppercase hostname -> lowercase FQDN, SAN match ignores case' c9a
+  rm -f "$work/server.crt"
+  runh "$work/bvault" operator hsm status
+  t 'no readable cert: lowercase FQDN' c9a
+else
+  printf 'skip - certificate cases need openssl\n'
+fi
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

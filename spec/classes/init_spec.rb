@@ -221,9 +221,45 @@ if catalog_harness == :regent
     context 'with cli_tls_server_name (regent)' do
       let(:params) { { cli_tls_server_name: 'localhost' } }
 
+      it 'renders it in the rustion bootstrap wrapper too' do
+        is_expected.to contain_file('/srv/scripts/bastionvault/rustion-master-bootstrap')
+          .with_content(%r{VAULT_TLS_SERVER_NAME:-"localhost"})
+      end
+
       it 'renders the configured verify name behind the env override' do
         is_expected.to contain_file(wrapper)
           .with_content(%r{VAULT_TLS_SERVER_NAME:-"localhost"})
+      end
+    end
+
+    context 'self-signed certificate SANs (regent)' do
+      it 'lists the FQDN first, next to the existing entries' do
+        is_expected.to contain_exec('bastionvault-self-signed-cert')
+          .with_command(%r{subjectAltName=DNS:bv1\.example\.test,DNS:bv1,DNS:localhost,IP:127\.0\.0\.1,IP:10\.0\.0\.10})
+      end
+    end
+
+    context 'with uppercase hostname facts (regent)' do
+      let(:facts) do
+        {
+          os: {
+            family:  'RedHat',
+            name:    'Rocky',
+            release: { major: '9', full: '9.4' },
+            selinux: { enabled: true },
+          },
+          networking: {
+            fqdn:     'BV1.Example.Test',
+            hostname: 'BV1',
+            ip:       '10.0.0.10',
+          },
+          bastionvault_user_uid: 1234,
+        }
+      end
+
+      it 'lowercases the DNS SANs' do
+        is_expected.to contain_exec('bastionvault-self-signed-cert')
+          .with_command(%r{subjectAltName=DNS:bv1\.example\.test,DNS:bv1,DNS:localhost,})
       end
     end
 
@@ -231,6 +267,17 @@ if catalog_harness == :regent
       it 'renders an empty default so the wrapper falls back to the host FQDN' do
         is_expected.to contain_file(wrapper)
           .with_content(%r{VAULT_TLS_SERVER_NAME:-""})
+      end
+
+      it 'gives the rustion bootstrap wrapper the same certificate check' do
+        is_expected.to contain_file('/srv/scripts/bastionvault/rustion-master-bootstrap')
+          .with_content(%r{VAULT_TLS_SERVER_NAME:-""})
+          .with_content(%r{serving_cert="/srv/application-config/bastionvault/tls/server\.crt"})
+      end
+
+      it 'points the default verify-name check at the serving certificate' do
+        is_expected.to contain_file(wrapper)
+          .with_content(%r{serving_cert="/srv/application-config/bastionvault/tls/server\.crt"})
       end
 
       it 'carries the failure hint' do
@@ -622,6 +669,47 @@ describe 'bastionvault' do
           is_expected.to contain_file('/usr/local/bin/bvault')
             .with_content(%r{for _v in VAULT_TOKEN BVAULT_TOKEN HSM_ADMIN_PW_A HSM_FACTORY_PW; do})
             .with_content(%r{--preserve-env=})
+        end
+      end
+
+      context 'self-signed certificate SANs' do
+        it 'lists the lowercased FQDN and hostname next to localhost and 127.0.0.1' do
+          fqdn  = facts[:networking]['fqdn'].downcase
+          short = facts[:networking]['hostname'].downcase
+          is_expected.to contain_exec('bastionvault-self-signed-cert')
+            .with_command(%r{subjectAltName=DNS:#{Regexp.escape(fqdn)},DNS:#{Regexp.escape(short)},DNS:localhost,IP:127\.0\.0\.1})
+            .with_creates('/srv/application-config/bastionvault/tls/server.crt')
+        end
+      end
+
+      context 'with uppercase hostname facts' do
+        let(:facts) do
+          os_facts.merge(
+            bastionvault_user_uid: 1234,
+            networking: os_facts[:networking].merge('fqdn' => 'BV1.Example.Test', 'hostname' => 'BV1'),
+          )
+        end
+
+        it 'lowercases the DNS SANs' do
+          is_expected.to contain_exec('bastionvault-self-signed-cert')
+            .with_command(%r{subjectAltName=DNS:bv1\.example\.test,DNS:bv1,DNS:localhost,})
+        end
+      end
+
+      context 'with cli_tls_server_name' do
+        let(:params) { { cli_tls_server_name: 'vault.example.test' } }
+
+        it 'renders it as the wrapper default behind the env override' do
+          is_expected.to contain_file('/usr/local/bin/bvault')
+            .with_content(%r{VAULT_TLS_SERVER_NAME:-"vault\.example\.test"})
+        end
+      end
+
+      context 'without cli_tls_server_name' do
+        it 'leaves the default to the wrapper, which checks the serving certificate' do
+          is_expected.to contain_file('/usr/local/bin/bvault')
+            .with_content(%r{VAULT_TLS_SERVER_NAME:-""})
+            .with_content(%r{serving_cert="/srv/application-config/bastionvault/tls/server\.crt"})
         end
       end
 

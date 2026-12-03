@@ -1,6 +1,8 @@
 <%- | String[1]            $user,
       Stdlib::Absolutepath $in_container_script,
       Stdlib::Port         $service_port,
+      String               $tls_server_name,
+      Stdlib::Absolutepath $tls_cert_path,
 | -%>
 #!/bin/sh
 # Managed by Puppet — bastionvault module.
@@ -16,7 +18,12 @@
 #      wrapper normally injects as flags. The in-container bvault honors
 #      VAULT_ADDR / VAULT_CACERT / VAULT_TLS_SERVER_NAME directly, so
 #      every `bvault <subcommand>` call the script makes resolves
-#      against the local listener with the right SAN and trust anchor.
+#      against the local listener with the right verify name and trust
+#      anchor. The verify name follows the bvault wrapper:
+#      $VAULT_TLS_SERVER_NAME in the caller's environment >
+#      bastionvault::cli_tls_server_name > the default (the host FQDN when
+#      the serving cert carries it, else `localhost` when the cert carries
+#      that).
 #   3. Pass through VAULT_TOKEN / BVAULT_TOKEN if the operator has them
 #      in their host environment, and set BVAULT_TOKEN_FILE per host
 #      user so the token issued by `bvault login` (persisted on the
@@ -35,16 +42,41 @@ if [ -t 0 ] && [ -t 1 ]; then TTY_FLAG=-t; fi
 caller=${SUDO_USER:-${LOGNAME:-${USER:-anon}}}
 token_file=/etc/bvault/cli-tokens/${caller}.token
 
-# SNI for the SAN-vs-loopback mismatch — the cert is issued for the
-# host FQDN, the connection lands on 127.0.0.1. The listener binds
+# Verify name: the connection lands on 127.0.0.1, so the in-container bvault
+# must be told which name to check the serving cert against. The default is
+# the lowercased host FQDN, checked against the DNS SANs of the serving cert
+# on the host (<%= $tls_cert_path %>): a cert without the FQDN but with
+# `localhost` gets `localhost`. The cert is not guaranteed to carry the FQDN
+# (the self-signed one takes its names from facts when first generated and is
+# never reissued). With neither name on it, or when it cannot be read, the
+# FQDN is used and the script's bvault calls fail with a name mismatch; set
+# bastionvault::cli_tls_server_name to a name the cert has. Verification
+# itself is never relaxed. The listener binds
 # :<%= $service_port %> (= bastionvault::service_port: $listen_port under host
 # networking, $container_port under pasta/slirp4netns), reachable on the
 # container's loopback from inside this `podman exec`.
-fqdn=$(hostname -f 2>/dev/null || hostname 2>/dev/null || echo localhost)
+sni=${VAULT_TLS_SERVER_NAME:-"<%= $tls_server_name %>"}
+if [ -z "$sni" ]; then
+  sni=$( (hostname -f 2>/dev/null || hostname 2>/dev/null || true) | tr '[:upper:]' '[:lower:]')
+  serving_cert="<%= $tls_cert_path %>"
+  cert_dns=
+  cert_has_dns() {
+    printf '%s\n' "$cert_dns" | grep -qxF -- "$1"
+  }
+  if [ -r "$serving_cert" ] && command -v openssl >/dev/null 2>&1; then
+    # DNS SANs, one per line, lowercased ("DNS:a, DNS:B, IP Address:..").
+    cert_dns=$(openssl x509 -in "$serving_cert" -noout -text 2>/dev/null \
+      | tr ',' '\n' | tr '[:upper:]' '[:lower:]' | sed -n 's/^ *dns://p') || cert_dns=
+    if { [ -z "$sni" ] || ! cert_has_dns "$sni"; } && cert_has_dns localhost; then
+      sni=localhost
+    fi
+  fi
+  [ -n "$sni" ] || sni=localhost
+fi
 
 podman_env="--env VAULT_ADDR=https://127.0.0.1:<%= $service_port %>"
 podman_env="$podman_env --env VAULT_CACERT=/etc/bvault/tls/server.crt"
-podman_env="$podman_env --env VAULT_TLS_SERVER_NAME=${fqdn}"
+podman_env="$podman_env --env VAULT_TLS_SERVER_NAME=${sni}"
 podman_env="$podman_env --env BVAULT_TOKEN_FILE=${token_file}"
 [ -n "${VAULT_TOKEN:-}"       ] && podman_env="$podman_env --env VAULT_TOKEN=$VAULT_TOKEN"
 [ -n "${BVAULT_TOKEN:-}"      ] && podman_env="$podman_env --env BVAULT_TOKEN=$BVAULT_TOKEN"

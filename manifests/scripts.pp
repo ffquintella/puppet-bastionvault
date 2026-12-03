@@ -43,6 +43,8 @@ class bastionvault::scripts {
         'user'                => $user,
         'in_container_script' => '/usr/local/bin/rustion-master-bootstrap.sh',
         'service_port'        => $bastionvault::service_port,
+        'tls_server_name'     => $bastionvault::cli_tls_server_name ? { undef => '', default => $bastionvault::cli_tls_server_name },
+        'tls_cert_path'       => "${bastionvault::tls_dir}/server.crt",
     }),
   }
 }

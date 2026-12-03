@@ -3,6 +3,7 @@
       String       $passthrough_env,
       String       $tls_server_name,
       Stdlib::Absolutepath $hsm_out_dir,
+      Stdlib::Absolutepath $tls_cert_path,
 | -%>
 #!/bin/sh
 # Managed by Puppet — bastionvault module.
@@ -22,18 +23,27 @@
 #     the FQDN routes back into the container netns — but the exec runs
 #     inside that netns, so the container's own loopback at :$service_port
 #     is reachable in both cases.
-#   * SAN mismatch: the serving cert is issued for the host FQDN, not for
-#     127.0.0.1. We pass the FQDN as --tls-server-name so rustls verifies
-#     against the SAN while the connection still lands on loopback
+#   * Verify name: the connection lands on 127.0.0.1, so the wrapper passes
+#     --tls-server-name and rustls checks the serving cert against that name
 #     (requires bvault >= 0.8.3 — older CLIs accept the flag but never
 #     plumb it through, falling back to the SAN-vs-loopback error).
 #     Name precedence: explicit --tls-server-name flag > $VAULT_TLS_SERVER_NAME
 #     in the caller's environment > bastionvault::cli_tls_server_name > the
-#     host FQDN. The wrapper always turns the winning name into the flag:
+#     default. The wrapper always turns the winning name into the flag:
 #     newer binaries also read VAULT_TLS_SERVER_NAME themselves, but the
 #     variable is not forwarded into the container, and older binaries
-#     ignore it. The default needs the FQDN as a SAN on the serving cert;
-#     when it is not, set cli_tls_server_name (e.g. 'localhost').
+#     ignore it.
+#     The default is the lowercased host FQDN (`hostname -f`), checked against
+#     the DNS SANs of the serving cert on the host (<%= $tls_cert_path %>):
+#     if the cert does not carry the FQDN but carries `localhost`, the default
+#     is `localhost`. A cert is NOT guaranteed to carry the FQDN: the module's
+#     self-signed cert takes its names from facts when it is first generated
+#     and is never reissued, and an operator-supplied cert has whatever its
+#     issuer put in it. With neither name on the cert (or when the cert cannot
+#     be read: caller outside the service group, no openssl) the FQDN is
+#     used and the command fails with a name mismatch; set
+#     cli_tls_server_name to a name the cert has. Verification itself is
+#     never relaxed: the name only selects which SAN must match.
 #   * Token persistence: bvault >= 0.8.6 writes the token issued by
 #     `bvault login` to $BVAULT_TOKEN_FILE on success and reads it back
 #     on subsequent invocations when --client-token / VAULT_TOKEN are
@@ -167,7 +177,23 @@ extra=
 injected_sni=
 if [ "$inject_sni" = 1 ] && [ "$inject_addr" = 1 ]; then
   sni=${VAULT_TLS_SERVER_NAME:-"<%= $tls_server_name %>"}
-  [ -n "$sni" ] || sni=$(hostname -f 2>/dev/null || hostname 2>/dev/null)
+  if [ -z "$sni" ]; then
+    # Default: the host FQDN, unless the serving cert lacks it and has
+    # `localhost` (see "Verify name" in the header).
+    sni=$( (hostname -f 2>/dev/null || hostname 2>/dev/null) | tr '[:upper:]' '[:lower:]')
+    serving_cert="<%= $tls_cert_path %>"
+    cert_has_dns() {
+      printf '%s\n' "$cert_dns" | grep -qxF -- "$1"
+    }
+    if [ -r "$serving_cert" ] && command -v openssl >/dev/null 2>&1; then
+      # DNS SANs, one per line, lowercased ("DNS:a, DNS:B, IP Address:..").
+      cert_dns=$(openssl x509 -in "$serving_cert" -noout -text 2>/dev/null \
+        | tr ',' '\n' | tr '[:upper:]' '[:lower:]' | sed -n 's/^ *dns://p')
+      if { [ -z "$sni" ] || ! cert_has_dns "$sni"; } && cert_has_dns localhost; then
+        sni=localhost
+      fi
+    fi
+  fi
   if [ -n "$sni" ]; then
     extra="$extra --tls-server-name=$sni"
     injected_sni=$sni
