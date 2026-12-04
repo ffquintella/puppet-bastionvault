@@ -53,6 +53,37 @@
 #   set here is used as is and is not checked against the certificate.
 #   Operators can override per call with `VAULT_TLS_SERVER_NAME=<name> bvault
 #   ...` or `--tls-server-name`.
+#   The CLI applies this ONE name to every node that `bvault cluster health`
+#   probes (it connects to each peer's address but verifies against this
+#   name), so with `cluster_peer_certs` the name must be a SAN on EVERY
+#   cluster certificate. `localhost` is on every certificate this module
+#   issues since 0.25.0 and is the usual fleet-wide choice.
+# @param cluster_peer_certs Hash `fqdn => PEM` with the serving certificate
+#   (`server.crt`) of every member of the cluster. When set, the module writes
+#   `cluster-peers.pem` and `cluster-ca-bundle.pem` into `$tls_dir` (the bundle
+#   is this node's own `server.crt` followed by the peer certificates, so it is
+#   a trust anchor for every node, this one included) and the `bvault` wrapper
+#   passes the bundle as `--ca-cert` instead of the local `server.crt`.
+#   `bvault cluster health` then verifies each peer's self-signed certificate
+#   instead of reporting `InvalidCertificate(UnknownIssuer)` / `unreachable`.
+#   Only explicit trust anchors are added: verification is never relaxed. Each
+#   value must be exactly one PEM `CERTIFICATE` block, otherwise the catalog
+#   fails to compile. The bundle is read from the already bind-mounted
+#   `$tls_dir` (read-only in the container), so no restart is needed when it
+#   changes. Default (undef): the wrapper keeps trusting only the local
+#   `server.crt`, as before. Certificates are public; keep the hash in Hiera
+#   (not eyaml-encrypted) so changes are reviewable. Reuse one Hiera key for
+#   the whole cluster. NOTE: the CLI applies ONE verify name to every node it
+#   probes, see `cli_tls_server_name`.
+# @param tls_self_signed_reissue When true, the module reissues the
+#   self-signed `server.crt`/`server.key` if the certificate on disk lacks any
+#   of the expected SAN entries (`tls_self_signed_san`, or the defaults).
+#   Default false: an existing certificate is never touched. Only applies to
+#   the self-signed certificate (not to one supplied via `tls_cert_*`). A
+#   reissue changes the key, so the service container is restarted (brief
+#   downtime on that node) and every peer must receive the new certificate in
+#   its `cluster_peer_certs` (and any `bastionvault::client` that pins it).
+#   See the README, "Reissuing the node certificate", for the order.
 # @param hsm_out_dir Host directory bind-mounted into the container at
 #   /hsm-out (owner `user`, mode 0750). `bvault operator hsm provision --out
 #   /hsm-out/hsm-a.json` writes the attestation bundle (JSON, no secrets)
@@ -372,6 +403,8 @@ class bastionvault (
   Stdlib::Absolutepath                         $hsm_out_dir         = '/var/lib/bastionvault/hsm-out',
   Array[Pattern[/\A[A-Za-z_][A-Za-z0-9_]*\z/]]  $cli_passthrough_env = [],
   Optional[String[1]]                          $cli_tls_server_name = undef,
+  Optional[Hash[String[1], String[1]]]         $cluster_peer_certs = undef,
+  Boolean                                      $tls_self_signed_reissue = false,
 
   String[1]                                    $user            = 'bastionvault',
   String[1]                                    $group           = 'bastionvault',
@@ -595,6 +628,18 @@ class bastionvault (
   # Same rules BastionVault enforces at startup, caught here so a bad value
   # fails the catalog instead of crash-looping the node. Nothing runs when none
   # of the three values is set.
+  # cluster_peer_certs: every value must be exactly one PEM CERTIFICATE block
+  # (a DER certificate always starts "MI"; the base64 body has no dashes, so a
+  # second block or a private key cannot hide in the same value). A bad entry
+  # fails the catalog instead of landing in a trust bundle.
+  if $cluster_peer_certs != undef {
+    $cluster_peer_certs.each |$_peer, $_pem| {
+      unless $_pem =~ /\A\s*-----BEGIN CERTIFICATE-----\s+MI[A-Za-z0-9+\/=\s]+-----END CERTIFICATE-----\s*\z/ {
+        fail("bastionvault: cluster_peer_certs['${_peer}'] is not a single PEM CERTIFICATE block (no private keys, no chains, no other content).")
+      }
+    }
+  }
+
   $_hb  = $cluster_raft_heartbeat_interval_ms
   $_emin = $cluster_raft_election_timeout_min_ms
   $_emax = $cluster_raft_election_timeout_max_ms

@@ -11,6 +11,7 @@ trap 'rm -rf "$work"' EXIT
 
 PASSTHROUGH=${PASSTHROUGH:-}
 TLS_NAME=${TLS_NAME:-}
+CA_PATH=${CA_PATH:-/etc/bvault/tls/server.crt}
 
 # shellcheck disable=SC2016  # the EPP markers are literal text for sed
 render() {
@@ -23,6 +24,7 @@ render() {
       -e "s|<%= \$tls_server_name %>|$TLS_NAME|g" \
       -e 's|<%= \$hsm_out_dir %>|/var/lib/bastionvault/hsm-out|g' \
       -e "s|<%= \$tls_cert_path %>|$work/server.crt|g" \
+      -e "s|<%= \$ca_cert_path %>|$CA_PATH|g" \
       -e "s|/usr/bin/sudo|$work/sudo|g" "$tpl" > "$work/bvault"
   chmod +x "$work/bvault"
 }
@@ -262,6 +264,20 @@ STUB
 else
   printf 'skip - certificate cases need openssl\n'
 fi
+
+# 11. trust anchor: the local cert by default, the cluster bundle when the
+# module passes it (bastionvault::cluster_peer_certs); never skip-verify
+PASSTHROUGH=''
+run "$work/bvault" cluster health
+c11a() { has '^--ca-cert=/etc/bvault/tls/server.crt$' && ! has 'skip-verify' && ! has 'insecure'; }
+t 'trust anchor: local server.crt without a bundle' c11a
+CA_PATH=/etc/bvault/tls/cluster-ca-bundle.pem
+run "$work/bvault" cluster health
+c11b() { has '^--ca-cert=/etc/bvault/tls/cluster-ca-bundle.pem$' && ! has 'server.crt' && ! has 'skip-verify' && ! has 'insecure'; }
+t 'trust anchor: cluster bundle when configured' c11b
+c11c() { rc=0; STUB_RC=3 "$work/bvault" cluster health >/dev/null 2>"$work/err" || rc=$?; grep -q 'UnknownIssuer is a trust problem' "$work/err" && grep -q 'Only if the error above is NotValidForName' "$work/err"; }
+render; t 'hint: name override only for NotValidForName, UnknownIssuer points at the bundle' c11c
+CA_PATH=/etc/bvault/tls/server.crt
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

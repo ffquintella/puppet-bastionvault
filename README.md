@@ -461,6 +461,8 @@ diffs.
 | `tls_key_base64`     | `Optional[Variant[Sensitive[String], String]]` | Base64-encoded PEM. |
 | `tls_key_source`     | `Optional[String]`                        | Puppet `source` URI. |
 | `tls_self_signed`    | `Boolean` (default `true`)                | Generate via openssl when no cert/key is supplied. |
+| `tls_self_signed_reissue` | `Boolean` (default `false`)          | Reissue the self-signed cert when an expected SAN is missing (restarts the service; see [Reissuing the node certificate](#reissuing-the-node-certificate)). |
+| `cluster_peer_certs` | `Optional[Hash[String, String]]`          | `fqdn => PEM` of every cluster member's `server.crt`; builds the `bvault` trust bundle (see [Cluster trust bundle](#cluster-trust-bundle-for-bvault-cluster-health)). |
 
 ### Cluster Raft parameters (HA only)
 
@@ -639,11 +641,117 @@ existing certificate can therefore differ from that list:
 A certificate supplied through `tls_cert_*` is outside the module's control:
 its SAN list comes from whoever issued it (e.g. the vault PKI role).
 
-To reissue the self-signed certificate, remove `server.crt` and `server.key`
-from `$tls_dir`, run Puppet and restart the service. The module does not do
+To reissue the self-signed certificate, set `tls_self_signed_reissue: true`
+(see [Reissuing the node certificate](#reissuing-the-node-certificate)), or
+remove `server.crt` and `server.key` from `$tls_dir`, run Puppet and restart
+the service. The module does not do
 this by itself because the certificate is also a trust anchor: the wrapper and
 every `bastionvault::client` configured with `ca_cert_*` pin it, and a new
 certificate breaks those clients until they receive it.
+
+### Cluster trust bundle for `bvault cluster health`
+
+Every node of an HA cluster normally has its own self-signed certificate, and
+the `bvault` wrapper trusts only the local `server.crt`. `bvault cluster
+health` probes every member, so the other nodes fail with
+`InvalidCertificate(UnknownIssuer)` and show as `unreachable` even though Raft
+is healthy. That is a missing **trust anchor**, not a name problem:
+`VAULT_TLS_SERVER_NAME` does not help.
+
+Give each node the certificates of all members through Hiera (explicit and
+auditable; the module has no PuppetDB/exported-resources peer discovery, only
+the explicit `nodes` list):
+
+```yaml
+bastionvault::cluster_peer_certs:
+  segbo1fpr0004.fgv.br: |
+    -----BEGIN CERTIFICATE-----
+    ...
+    -----END CERTIFICATE-----
+  segdc1fpr0005.fgv.br: |
+    -----BEGIN CERTIFICATE-----
+    ...
+  segdc1fpr0007.fgv.br: |
+    -----BEGIN CERTIFICATE-----
+    ...
+```
+
+Put the same hash on all nodes (list the local node too; a duplicate of the
+local certificate in the bundle is harmless). Get each PEM from the node:
+`cat /srv/application-config/bastionvault/tls/server.crt` (public data).
+
+What the module does:
+
+- every value must be exactly **one** PEM `CERTIFICATE` block; a private key, a
+  chain or garbage fails the catalog (`cluster_peer_certs['<fqdn>'] is not a
+  single PEM CERTIFICATE block`);
+- writes `$tls_dir/cluster-peers.pem` (the peers, sorted by FQDN) and, on the
+  agent, `$tls_dir/cluster-ca-bundle.pem` = this node's own `server.crt`
+  followed by the peers (rebuilt when either changes). `$tls_dir` is already
+  bind-mounted read-only at `/etc/bvault/tls`, so no restart is needed;
+- the wrapper passes `--ca-cert=/etc/bvault/tls/cluster-ca-bundle.pem` instead
+  of `server.crt`. Nothing is skipped or relaxed (no `--insecure`, no
+  skip-verify): the bundle only adds explicit trust anchors;
+- without `cluster_peer_certs` nothing changes: only the local `server.crt` is
+  trusted, and single-node installs are unaffected.
+
+#### Known limitation: one verify name for every node (CLI, not the module)
+
+`bvault cluster health` builds each probe client with the same
+`--tls-server-name` (`build_client_at` in the CLI applies the one value to
+every URL: it connects to the peer's address and verifies against that single
+name). The wrapper cannot give each peer its own name. So, after the trust
+anchors are fixed, a peer is checked against the *local* node's verify name,
+and fails with `NotValidForName` unless that name is on the peer's certificate
+too. Per-peer names need a CLI change (out of scope here).
+
+Workaround: pick a name present on **every** cluster certificate. `localhost`
+is on every certificate this module has issued since 0.25.0 (the default SANs
+are FQDN, short name, `localhost`, `127.0.0.1`, primary IP), so once all
+certificates carry it:
+
+```yaml
+bastionvault::cli_tls_server_name: localhost
+```
+
+A certificate that lacks `localhost` (older module release, or issued while the
+FQDN did not resolve) must be reissued first, see below. Verify the names with
+`openssl x509 -in server.crt -noout -text | grep -A1 'Subject Alternative'`
+and, for a single call, `BVAULT_TLS_DEBUG=1 bvault cluster health`.
+
+#### Reissuing the node certificate
+
+An existing self-signed certificate is never replaced by default (the exec is
+guarded by `creates`). To bring it in line with the expected SANs (lowercase
+FQDN, short name, `localhost`, `127.0.0.1`, primary IP; or your
+`tls_self_signed_san`), set on that node:
+
+```yaml
+bastionvault::tls_self_signed_reissue: true
+```
+
+The module then compares the SANs on disk with the expected ones on every run
+and reissues the pair **only if one is missing**. Because the key changes, the
+reissue restarts the container (brief downtime on that node) and breaks every
+peer's pinned copy until it is updated. Order, one node at a time:
+
+1. Do it in a maintenance window; in an HA cluster restart nodes one by one and
+   keep a quorum (e.g. never two of three at once).
+2. On the node: set `tls_self_signed_reissue: true`, run Puppet. It generates
+   the new `server.crt`/`server.key` and restarts the service.
+3. Copy the new `server.crt` into `bastionvault::cluster_peer_certs` (Hiera) for
+   **all** nodes, including that node's own entry, and run Puppet on all of
+   them: the bundles are rebuilt without a restart. Until then peers report
+   `UnknownIssuer` for that node.
+4. Update every `bastionvault::client` / copy that pins the old certificate.
+5. Set `tls_self_signed_reissue` back to `false` (it is idempotent once the
+   SANs match, but off is the safe default).
+
+To control the certificate yourself instead (e.g. one issued by the vault PKI
+role), supply it via `tls_cert_content`/`tls_cert_source` + `tls_key_*`; the
+reissue option then does not apply. A future internal CA (FGV) would remove
+this whole per-node pinning: one CA certificate in the trust path replaces the
+peer list, and certificates can be renewed without touching other nodes.
 
 ### Troubleshooting: `NotValidForName`
 

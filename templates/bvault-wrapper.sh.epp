@@ -4,6 +4,7 @@
       String       $tls_server_name,
       Stdlib::Absolutepath $hsm_out_dir,
       Stdlib::Absolutepath $tls_cert_path,
+      Stdlib::Absolutepath $ca_cert_path,
 | -%>
 #!/bin/sh
 # Managed by Puppet — bastionvault module.
@@ -13,8 +14,14 @@
 # The CLI runs INSIDE the bastionvault container via `podman exec`, so it
 # sees the container's filesystem and network namespace:
 #
-#   * Trust anchor: /etc/bvault/tls/server.crt is bind-mounted ro from the
-#     host's puppet-managed TLS dir; pass it as --ca-cert.
+#   * Trust anchor: <%= $ca_cert_path %> is passed as --ca-cert. It lives
+#     in the host's puppet-managed TLS dir, bind-mounted ro. With
+#     bastionvault::cluster_peer_certs it is the cluster bundle (this node's
+#     server.crt plus every peer's server.crt), so `bvault cluster health` can
+#     verify each node's self-signed certificate; without it, only the local
+#     server.crt (peers then fail with InvalidCertificate(UnknownIssuer): that
+#     is a missing trust anchor, not a name problem; the verify-name override
+#     below does not help). Verification is never relaxed.
 #   * Address: the in-container server listens on :$service_port. Under
 #     the default host-networking mode the container shares the host
 #     netns, so this `podman exec` lands on the same loopback the server
@@ -27,6 +34,11 @@
 #     --tls-server-name and rustls checks the serving cert against that name
 #     (requires bvault >= 0.8.3 — older CLIs accept the flag but never
 #     plumb it through, falling back to the SAN-vs-loopback error).
+#     The CLI applies ONE verify name to every node it contacts: with
+#     `bvault cluster health` the peers are reached at their own address but
+#     verified against this same name, so with a bundle the name must be a SAN
+#     on every cluster certificate (`localhost` usually is: set
+#     cli_tls_server_name to it fleet-wide).
 #     Name precedence: explicit --tls-server-name flag > $VAULT_TLS_SERVER_NAME
 #     in the caller's environment > bastionvault::cli_tls_server_name > the
 #     default. The wrapper always turns the winning name into the flag:
@@ -173,7 +185,7 @@ unset _walk_depth _walk_group _walk_skip _arg
 
 extra=
 [ "$inject_addr" = 1 ] && extra="$extra --address=https://127.0.0.1:<%= $service_port %>"
-[ "$inject_ca"   = 1 ] && extra="$extra --ca-cert=/etc/bvault/tls/server.crt"
+[ "$inject_ca"   = 1 ] && extra="$extra --ca-cert=<%= $ca_cert_path %>"
 injected_sni=
 if [ "$inject_sni" = 1 ] && [ "$inject_addr" = 1 ]; then
   sni=${VAULT_TLS_SERVER_NAME:-"<%= $tls_server_name %>"}
@@ -242,6 +254,6 @@ rc=$?
 # One stderr line when we injected the verify name and the command failed, so
 # a certificate-name error is self-explaining. Exit code and stdout untouched.
 if [ "$rc" -ne 0 ] && [ -n "$injected_sni" ]; then
-  echo "bvault: wrapper verified the server cert against '$injected_sni'; if the error above is a certificate name mismatch, retry with VAULT_TLS_SERVER_NAME=<a name on the cert> bvault ..." >&2
+  echo "bvault: wrapper verified the server cert against '$injected_sni'. Only if the error above is NotValidForName (name mismatch), retry with VAULT_TLS_SERVER_NAME=<a name on the cert> bvault ... UnknownIssuer is a trust problem: the peer's server.crt is missing from bastionvault::cluster_peer_certs; the name override does not fix it." >&2
 fi
 exit "$rc"

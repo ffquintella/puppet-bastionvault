@@ -333,23 +333,49 @@ class bastionvault::config {
       # which webpki/rustls rejects as `CaUsedAsEndEntity` when the bvault
       # CLI connects. Pinning CA:FALSE + serverAuth EKU + a SAN produces a
       # cert modern TLS stacks accept.
+      $_openssl_cmd = [
+        '/usr/bin/openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+        '-days', String($bastionvault::tls_self_signed_days),
+        '-keyout', $_key_path,
+        '-out', $_cert_path,
+        '-subj', "/CN=${_cn}",
+        '-addext', 'basicConstraints=critical,CA:FALSE',
+        '-addext', 'keyUsage=critical,digitalSignature,keyEncipherment',
+        '-addext', 'extendedKeyUsage=serverAuth',
+        '-addext', "subjectAltName=${_san_str}",
+      ]
+
       exec { 'bastionvault-self-signed-cert':
-        command => [
-          '/usr/bin/openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
-          '-days', String($bastionvault::tls_self_signed_days),
-          '-keyout', $_key_path,
-          '-out', $_cert_path,
-          '-subj', "/CN=${_cn}",
-          '-addext', 'basicConstraints=critical,CA:FALSE',
-          '-addext', 'keyUsage=critical,digitalSignature,keyEncipherment',
-          '-addext', 'extendedKeyUsage=serverAuth',
-          '-addext', "subjectAltName=${_san_str}",
-        ],
+        command => $_openssl_cmd,
         creates => $_cert_path,
         require => [
           Package['openssl'],
           File[$tls_dir],
         ],
+      }
+
+      # Opt-in reissue (tls_self_signed_reissue): when the certificate on disk
+      # lacks any expected SAN, generate a new pair over it. Off by default —
+      # replacing the certificate changes the key, restarts the container and
+      # invalidates every peer's pinned copy (README: "Reissuing the node
+      # certificate"). `onlyif` leaves first-time generation to the exec above.
+      if $bastionvault::tls_self_signed_reissue {
+        # `openssl x509 -ext` prints "DNS:a, IP Address:1.2.3.4"; compare
+        # lowercased, one entry per line.
+        $_san_expected = $_san_list.unique.map |$_e| {
+          downcase(regsubst($_e, '^IP:', 'IP Address:'))
+        }
+        $_san_checks = $_san_expected.map |$_e| {
+          "printf '%s\\n' \"\$sans\" | grep -qxF ${shell_escape($_e)}"
+        }.join(' && ')
+        exec { 'bastionvault-self-signed-cert-reissue':
+          command  => $_openssl_cmd.map |$_a| { shell_escape($_a) }.join(' '),
+          provider => 'shell',
+          onlyif   => "test -f ${_cert_path}",
+          unless   => "sans=$(/usr/bin/openssl x509 -noout -text -in ${_cert_path} | tr ',' '\\n' | sed 's/^ *//' | tr '[:upper:]' '[:lower:]') && ${_san_checks}",
+          require  => Exec['bastionvault-self-signed-cert'],
+          before   => File[$_cert_path],
+        }
       }
 
       # Own/perm the generated files. Conditional on the operator NOT having
@@ -374,6 +400,47 @@ class bastionvault::config {
           require   => Exec['bastionvault-self-signed-cert'],
         }
       }
+    }
+  }
+
+  # Cluster trust bundle for the `bvault` wrapper (--ca-cert). Opt-in through
+  # cluster_peer_certs; without it nothing below is declared and the wrapper
+  # keeps trusting only the local server.crt.
+  #   cluster-peers.pem      the peers' certificates, verbatim from Hiera
+  #   cluster-ca-bundle.pem  this node's server.crt + cluster-peers.pem
+  # The local certificate only exists on the agent (it may be generated on the
+  # first run), so the bundle is assembled there, and rebuilt whenever either
+  # input changes. Explicit trust anchors only; nothing is verified less.
+  if !$bastionvault::tls_disable and $bastionvault::cluster_peer_certs != undef {
+    $_peers_path  = "${tls_dir}/cluster-peers.pem"
+    $_bundle_path = "${tls_dir}/cluster-ca-bundle.pem"
+
+    $_peers_pem = $bastionvault::cluster_peer_certs.keys.sort.map |$_fqdn| {
+      "${strip($bastionvault::cluster_peer_certs[$_fqdn])}\n"
+    }.join('')
+
+    file { $_peers_path:
+      ensure  => file,
+      owner   => $user,
+      group   => $group,
+      mode    => '0644',
+      content => $_peers_pem,
+      require => File[$tls_dir],
+    }
+
+    exec { 'bastionvault-cluster-ca-bundle':
+      command  => "umask 022 && cat ${_cert_path} ${_peers_path} > ${_bundle_path}.new && mv -f ${_bundle_path}.new ${_bundle_path}",
+      unless   => "cat ${_cert_path} ${_peers_path} | cmp -s - ${_bundle_path}",
+      provider => 'shell',
+      require  => [File[$_cert_path], File[$_peers_path]],
+    }
+
+    file { $_bundle_path:
+      ensure  => file,
+      owner   => $user,
+      group   => $group,
+      mode    => '0644',
+      require => Exec['bastionvault-cluster-ca-bundle'],
     }
   }
 

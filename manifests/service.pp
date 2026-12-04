@@ -126,6 +126,14 @@ class bastionvault::service {
       refreshonly => true,
     }
 
+    # A reissued self-signed certificate (tls_self_signed_reissue) is read by
+    # the server only at start: restart the container so it serves the new
+    # key. Declared only when the reissue exec exists; without the opt-in a
+    # certificate change never restarts the service.
+    if defined(Exec['bastionvault-self-signed-cert-reissue']) {
+      Exec['bastionvault-self-signed-cert-reissue'] ~> Exec['bastionvault-user-restart']
+    }
+
     # Quadlet-generated units cannot be `systemctl enable`d (they live under
     # /run/.../generator/). Auto-start at boot is configured via [Install] in
     # the .container file; here we only need to start it on first apply.

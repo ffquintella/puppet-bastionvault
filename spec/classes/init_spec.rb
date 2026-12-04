@@ -20,6 +20,68 @@
 #     that read $bastionvault::* from scope render `undef` under regent,
 #     and Sensitive#unwrap inside EPP renders `undef` too — which is why
 #     config.pp unwraps the Raft/API secrets before passing them in.)
+# Throw-away self-signed EC certificates (CN peer-{a,b,c}.example.test) used as
+# cluster_peer_certs values. They carry no secret: public certificates only.
+PEER_CERTS = {
+  'peer-a.example.test' => <<~PEM,
+    -----BEGIN CERTIFICATE-----
+    MIICUzCCAfqgAwIBAgIJAJGtzwl2BUXMMAoGCCqGSM49BAMCMB4xHDAaBgNVBAMM
+    E3BlZXItYS5leGFtcGxlLnRlc3QwHhcNMjYxMjA0MTMzMjI3WhcNMzYxMjAxMTMz
+    MjI3WjAeMRwwGgYDVQQDDBNwZWVyLWEuZXhhbXBsZS50ZXN0MIIBSzCCAQMGByqG
+    SM49AgEwgfcCAQEwLAYHKoZIzj0BAQIhAP////8AAAABAAAAAAAAAAAAAAAA////
+    ////////////MFsEIP////8AAAABAAAAAAAAAAAAAAAA///////////////8BCBa
+    xjXYqjqT57PrvVV2mIa8ZR0GsMxTsPY7zjw+J9JgSwMVAMSdNgiG5wSTamZ44ROd
+    JreBn36QBEEEaxfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpZP40Li/hp/
+    m47n60p8D54WK84zV2sxXs7LtkBoN79R9QIhAP////8AAAAA//////////+85vqt
+    pxeehPO5ysL8YyVRAgEBA0IABELwhavN0BZ5uCm8QoQaQArnzFHb4mU0oWM6hZf9
+    y0dnnU/kYGB516ByDkuz+1gX2SUXqCJSiaqNkNy+UdMvfjmjLTArMCkGA1UdEQQi
+    MCCCE3BlZXItYS5leGFtcGxlLnRlc3SCCWxvY2FsaG9zdDAKBggqhkjOPQQDAgNH
+    ADBEAiBGYRnkZozG8cWKMrOvW/2CAvhJzU8x6jg03maDrFwfxwIgH7EN1RWM/9Il
+    EOu9buyqm75VNRMYCZg46ks8luDvv/g=
+    -----END CERTIFICATE-----
+  PEM
+  'peer-b.example.test' => <<~PEM,
+    -----BEGIN CERTIFICATE-----
+    MIICUzCCAfqgAwIBAgIJAPkzfkgi61T3MAoGCCqGSM49BAMCMB4xHDAaBgNVBAMM
+    E3BlZXItYi5leGFtcGxlLnRlc3QwHhcNMjYxMjA0MTMzMjI3WhcNMzYxMjAxMTMz
+    MjI3WjAeMRwwGgYDVQQDDBNwZWVyLWIuZXhhbXBsZS50ZXN0MIIBSzCCAQMGByqG
+    SM49AgEwgfcCAQEwLAYHKoZIzj0BAQIhAP////8AAAABAAAAAAAAAAAAAAAA////
+    ////////////MFsEIP////8AAAABAAAAAAAAAAAAAAAA///////////////8BCBa
+    xjXYqjqT57PrvVV2mIa8ZR0GsMxTsPY7zjw+J9JgSwMVAMSdNgiG5wSTamZ44ROd
+    JreBn36QBEEEaxfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpZP40Li/hp/
+    m47n60p8D54WK84zV2sxXs7LtkBoN79R9QIhAP////8AAAAA//////////+85vqt
+    pxeehPO5ysL8YyVRAgEBA0IABP0x6ZQ6BGgOFUxhuk2hl+f+z8ziB8kDIwZXFSUw
+    tg0Qh4N9nuNIygwN27euTkEBaVGSyztMFCpRLjOP55vGnwqjLTArMCkGA1UdEQQi
+    MCCCE3BlZXItYi5leGFtcGxlLnRlc3SCCWxvY2FsaG9zdDAKBggqhkjOPQQDAgNH
+    ADBEAiAr9AiecfR/ovZMsdhjte1Qat7BHpwWjNz+devceyeExQIgS3TYzMs/57s3
+    ilI/5MhC9We90l7hVWgs3fTCvHUprJs=
+    -----END CERTIFICATE-----
+  PEM
+  'peer-c.example.test' => <<~PEM,
+    -----BEGIN CERTIFICATE-----
+    MIICVDCCAfqgAwIBAgIJANm9A51Yd4j1MAoGCCqGSM49BAMCMB4xHDAaBgNVBAMM
+    E3BlZXItYy5leGFtcGxlLnRlc3QwHhcNMjYxMjA0MTMzMjI3WhcNMzYxMjAxMTMz
+    MjI3WjAeMRwwGgYDVQQDDBNwZWVyLWMuZXhhbXBsZS50ZXN0MIIBSzCCAQMGByqG
+    SM49AgEwgfcCAQEwLAYHKoZIzj0BAQIhAP////8AAAABAAAAAAAAAAAAAAAA////
+    ////////////MFsEIP////8AAAABAAAAAAAAAAAAAAAA///////////////8BCBa
+    xjXYqjqT57PrvVV2mIa8ZR0GsMxTsPY7zjw+J9JgSwMVAMSdNgiG5wSTamZ44ROd
+    JreBn36QBEEEaxfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpZP40Li/hp/
+    m47n60p8D54WK84zV2sxXs7LtkBoN79R9QIhAP////8AAAAA//////////+85vqt
+    pxeehPO5ysL8YyVRAgEBA0IABJFHYC6iZPgaS+m2zH74h24MYwyHkcT5meqTooRm
+    z2IpnDsBCugiBGpAVwGIvmOErtIawEMqdF+EFEoYiY+lvT+jLTArMCkGA1UdEQQi
+    MCCCE3BlZXItYy5leGFtcGxlLnRlc3SCCWxvY2FsaG9zdDAKBggqhkjOPQQDAgNI
+    ADBFAiARi52Ea8NWdW8CJixty1Ug7kHANl4otJ/LL15nCxpIHAIhAMN3WWPTWeG0
+    UvjcKeFEZdl1G22ljWBM8o25lBd6MhvH
+    -----END CERTIFICATE-----
+  PEM
+}.freeze
+PEER_LINE = {
+  'a' => 'MIICUzCCAfqgAwIBAgIJAJGtzwl2BUXMMAoGCCqGSM49BAMCMB4xHDAaBgNVBAMM',
+  'b' => 'MIICUzCCAfqgAwIBAgIJAPkzfkgi61T3MAoGCCqGSM49BAMCMB4xHDAaBgNVBAMM',
+  'c' => 'MIICVDCCAfqgAwIBAgIJANm9A51Yd4j1MAoGCCqGSM49BAMCMB4xHDAaBgNVBAMM',
+}.freeze
+PEER_KEY_PEM = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEG\n-----END PRIVATE KEY-----\n"
+
 catalog_harness = begin
   require 'spec_helper'
   defined?(on_supported_os) ? :rspec_puppet : :regent
@@ -283,6 +345,67 @@ if catalog_harness == :regent
       it 'carries the failure hint' do
         is_expected.to contain_file(wrapper)
           .with_content(%r{VAULT_TLS_SERVER_NAME=<a name on the cert> bvault})
+      end
+    end
+
+    context 'cluster trust bundle: cluster_peer_certs unset (regent)' do
+      it 'keeps the local server.crt as the only trust anchor' do
+        is_expected.to contain_file(wrapper)
+          .with_content(%r{--ca-cert=/etc/bvault/tls/server\.crt"})
+      end
+    end
+
+    context 'cluster trust bundle: cluster_peer_certs with three certs (regent)' do
+      let(:params) { { uid: 1234, cluster_peer_certs: PEER_CERTS } }
+
+      it 'writes every peer certificate, sorted by FQDN, and nothing else' do
+        is_expected.to contain_file('/srv/application-config/bastionvault/tls/cluster-peers.pem')
+          .with_content(%r{\A-----BEGIN CERTIFICATE-----\n})
+          .with_content(%r{#{Regexp.escape(PEER_LINE['a'])}})
+          .with_content(%r{#{Regexp.escape(PEER_LINE['b'])}})
+          .with_content(%r{#{Regexp.escape(PEER_LINE['c'])}})
+      end
+
+      it 'builds the bundle from the local server.crt plus the peers' do
+        is_expected.to contain_exec('bastionvault-cluster-ca-bundle')
+          .with_command(%r{cat /srv/application-config/bastionvault/tls/server\.crt /srv/application-config/bastionvault/tls/cluster-peers\.pem > /srv/application-config/bastionvault/tls/cluster-ca-bundle\.pem\.new})
+        is_expected.to contain_file('/srv/application-config/bastionvault/tls/cluster-ca-bundle.pem')
+      end
+
+      it 'points the wrapper at the bundle, with verification on' do
+        is_expected.to contain_file(wrapper)
+          .with_content(%r{--ca-cert=/etc/bvault/tls/cluster-ca-bundle\.pem"})
+      end
+    end
+
+    context 'cluster trust bundle: a value that is not a certificate (regent)' do
+      let(:params) { { uid: 1234, cluster_peer_certs: { 'peer-a.example.test' => 'not a pem' } } }
+
+      it { is_expected.to compile.and_raise_error(%r{cluster_peer_certs}) }
+    end
+
+    context 'cluster trust bundle: a private key instead of a certificate (regent)' do
+      let(:params) { { uid: 1234, cluster_peer_certs: { 'peer-a.example.test' => PEER_KEY_PEM } } }
+
+      it { is_expected.to compile.and_raise_error(%r{cluster_peer_certs}) }
+    end
+
+    context 'cluster trust bundle: two certificates in one value (regent)' do
+      let(:params) do
+        { uid: 1234, cluster_peer_certs: { 'peer-a.example.test' => PEER_CERTS['peer-a.example.test'] + PEER_CERTS['peer-b.example.test'] } }
+      end
+
+      it { is_expected.to compile.and_raise_error(%r{cluster_peer_certs}) }
+    end
+
+    context 'self-signed reissue (regent)' do
+      let(:params) { { uid: 1234, tls_self_signed_reissue: true } }
+
+      it 'reissues only when a SAN is missing, over the existing files' do
+        is_expected.to contain_exec('bastionvault-self-signed-cert-reissue')
+          .with_onlyif('test -f /srv/application-config/bastionvault/tls/server.crt')
+          .with_provider('shell')
+          .with_unless(%r{x509 -noout -text -in /srv/application-config/bastionvault/tls/server\.crt .*grep -qxF dns:bv1\.example\.test})
       end
     end
 
@@ -710,6 +833,66 @@ describe 'bastionvault' do
           is_expected.to contain_file('/usr/local/bin/bvault')
             .with_content(%r{VAULT_TLS_SERVER_NAME:-""})
             .with_content(%r{serving_cert="/srv/application-config/bastionvault/tls/server\.crt"})
+        end
+      end
+
+      context 'cluster trust bundle: cluster_peer_certs unset' do
+        it 'keeps the local server.crt as the only trust anchor' do
+          is_expected.to contain_file('/usr/local/bin/bvault')
+            .with_content(%r{--ca-cert=/etc/bvault/tls/server\.crt"})
+        end
+      end
+
+      context 'cluster trust bundle: cluster_peer_certs with three certs' do
+        let(:params) { { cluster_peer_certs: PEER_CERTS } }
+
+        it 'writes every peer certificate, sorted by FQDN, and nothing else' do
+          is_expected.to contain_file('/srv/application-config/bastionvault/tls/cluster-peers.pem')
+            .with_content(%r{\A-----BEGIN CERTIFICATE-----\n})
+            .with_content(%r{#{Regexp.escape(PEER_LINE['a'])}})
+            .with_content(%r{#{Regexp.escape(PEER_LINE['b'])}})
+            .with_content(%r{#{Regexp.escape(PEER_LINE['c'])}})
+        end
+
+        it 'builds the bundle from the local server.crt plus the peers' do
+          is_expected.to contain_exec('bastionvault-cluster-ca-bundle')
+            .with_command(%r{cat /srv/application-config/bastionvault/tls/server\.crt /srv/application-config/bastionvault/tls/cluster-peers\.pem > /srv/application-config/bastionvault/tls/cluster-ca-bundle\.pem\.new})
+          is_expected.to contain_file('/srv/application-config/bastionvault/tls/cluster-ca-bundle.pem')
+        end
+
+        it 'points the wrapper at the bundle, with verification on' do
+          is_expected.to contain_file('/usr/local/bin/bvault')
+            .with_content(%r{--ca-cert=/etc/bvault/tls/cluster-ca-bundle\.pem"})
+        end
+      end
+
+      context 'cluster trust bundle: a value that is not a certificate' do
+        let(:params) { { cluster_peer_certs: { 'peer-a.example.test' => 'not a pem' } } }
+
+        it { is_expected.to compile.and_raise_error(%r{cluster_peer_certs}) }
+      end
+
+      context 'cluster trust bundle: a private key instead of a certificate' do
+        let(:params) { { cluster_peer_certs: { 'peer-a.example.test' => PEER_KEY_PEM } } }
+
+        it { is_expected.to compile.and_raise_error(%r{cluster_peer_certs}) }
+      end
+
+      context 'cluster trust bundle: two certificates in one value' do
+        let(:params) do
+          { cluster_peer_certs: { 'peer-a.example.test' => PEER_CERTS['peer-a.example.test'] + PEER_CERTS['peer-b.example.test'] } }
+        end
+
+        it { is_expected.to compile.and_raise_error(%r{cluster_peer_certs}) }
+      end
+
+      context 'self-signed reissue' do
+        let(:params) { { tls_self_signed_reissue: true } }
+
+        it 'reissues only when a SAN is missing, over the existing files' do
+          is_expected.to contain_exec('bastionvault-self-signed-cert-reissue')
+            .with_onlyif('test -f /srv/application-config/bastionvault/tls/server.crt')
+            .with_provider('shell')
         end
       end
 
